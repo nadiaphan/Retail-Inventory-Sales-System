@@ -166,6 +166,46 @@ def show_breakdown(title, dimension, where_clause, params):
     st.dataframe(table, hide_index=True, use_container_width=True)
 
 
+def show_sales_forecast_page(where_clause, params):
+    """Render Question 2: actual sales compared with forecasted demand."""
+    st.title("Sales vs. Forecast")
+
+    sql = f"""
+        SELECT date,
+               SUM(units_sold) AS actual_units,
+               SUM(demand_forecast) AS forecast_units
+        FROM daily_inventory_sales
+        {where_clause}
+        GROUP BY date
+        ORDER BY date;
+    """
+    result = run_query(sql, params)
+
+    if result.empty:
+        st.info("No data matches the selected filters.")
+        return
+
+    result["date"] = pd.to_datetime(result["date"])
+    result["actual_units"] = pd.to_numeric(result["actual_units"])
+    result["forecast_units"] = pd.to_numeric(result["forecast_units"])
+
+    actual = result["actual_units"].sum()
+    forecast = result["forecast_units"].sum()
+
+    actual_col, forecast_col, gap_col = st.columns(3)
+    actual_col.metric("Actual Units Sold", f"{actual:,.0f}")
+    forecast_col.metric("Forecasted Demand", f"{forecast:,.0f}")
+    gap_col.metric("Actual Minus Forecast", f"{actual - forecast:+,.0f}")
+
+    chart_data = result.set_index("date").rename(
+        columns={
+            "actual_units": "Actual Units Sold",
+            "forecast_units": "Forecasted Demand",
+        }
+    )
+    st.line_chart(chart_data)
+    st.caption("A negative gap means actual sales were below forecast.")
+
 def show_performance_page(where_clause, params, start_date, end_date):
     """Render Question 4: performance breakdowns."""
     st.title("Performance Breakdowns")
@@ -472,6 +512,7 @@ st.sidebar.title("Dashboard")
 page = st.sidebar.radio(
     "Section",
     [
+        "2. Sales vs. Forecast",
         "3. Replenishment Check",
         "4. Performance Breakdowns",
         "5. Driver Analysis",
@@ -515,7 +556,9 @@ where_clause, query_params = build_where_clause(
     selected_products,
 )
 
-if page == "3. Replenishment Check":
+if page == "2. Sales vs. Forecast":
+    show_sales_forecast_page(where_clause, query_params)
+elif page == "3. Replenishment Check":
     show_replenishment_page(
         where_clause,
         query_params,
