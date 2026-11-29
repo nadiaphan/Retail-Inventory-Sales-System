@@ -50,69 +50,67 @@ This dataset contains retail sales and inventory information across multiple sto
 - `retail_inventory_setup.ipynb`: Retail inventory setup notebook.
 - `retail_store_inventory_cleaned.csv`: Cleaned retail inventory dataset.
 
-## Setup and data loading
+## Quick start (Docker)
 
-Run these commands from the repository root.
+Run these commands from the repository root. Docker Desktop must be running.
 
-1. Copy `.env.example` to `.env` and replace the example password with a real local password. Keep `.env` out of GitHub.
+1. Copy `.env.example` to `.env` and replace the example passwords with a real local password. Keep `.env` out of GitHub.
 
    ```powershell
    Copy-Item .env.example .env
    ```
 
-2. Set `DB_HOST=localhost` in `.env`, then start the PostgreSQL database.
+2. Start everything with one command.
 
    ```powershell
-   docker compose up -d db
+   docker compose up -d
    ```
 
-3. Install the PostgreSQL driver on the local machine.
+   This starts three services:
 
-   ```powershell
-   pip install psycopg2-binary
-   ```
+   - `db`: PostgreSQL 16, with data kept in the `postgres_data` volume.
+   - `loader`: a one-time job that loads `retail_store_inventory_cleaned.csv` into the database and then exits. If the data is already loaded, it skips the load.
+   - `app`: the Streamlit dashboard. It starts only after the loader finishes successfully.
 
-4. Load the dataset.
+   The first start builds the image and loads 73,100 rows, so it takes longer than later starts.
 
-   ```powershell
-   python scripts/load_data.py
-   ```
+3. Open http://localhost:8501.
 
-   To load a different CSV, pass its path as an argument or set the optional `CSV_PATH` environment variable.
+To check the load, run `docker compose logs loader`. On a first start it prints:
 
-5. A successful load of the current dataset prints:
+```text
+Load complete
+CSV data rows: 73100
+raw_retail_data rows: 73100
+daily_inventory_sales rows: 73100
+stores rows: 5
+products rows: 20
+Minimum date: 2022-01-01
+Maximum date: 2024-01-01
+```
 
-   ```text
-   Load complete
-   CSV data rows: 73100
-   raw_retail_data rows: 73100
-   daily_inventory_sales rows: 73100
-   stores rows: 5
-   products rows: 20
-   Minimum date: 2022-01-01
-   Maximum date: 2024-01-01
-   ```
+To stop the containers, run `docker compose down`. To also delete the loaded data, run `docker compose down -v`.
 
-## Running the dashboard
+The containers always connect to the database at `db:5432`; `docker-compose.yml` sets this. The `DB_HOST` value in `.env` is used only when scripts run on the host (below).
 
-Run these commands from the repository root.
+## Running scripts on the host (optional)
 
-1. Start the PostgreSQL database. The data must already be loaded with `python scripts/load_data.py`; otherwise, the dashboard will have no data to display.
+To reload the data or run the dashboard outside Docker, first start the database with `docker compose up -d db`. Then set `DB_HOST=localhost` in `.env` and install the packages for Python 3.12.
 
-   ```powershell
-   docker compose up -d db
-   ```
+```powershell
+python -m pip install -r requirements.txt
+```
 
-2. Install the dashboard packages for Python 3.12.
+To force a full reload from the CSV, run the loader. To load a different CSV, pass its path as an argument or set `CSV_PATH`.
 
-   ```powershell
-   python -m pip install streamlit pandas psycopg2-binary
-   ```
+```powershell
+python scripts/load_data.py
+```
 
-3. Set `DB_HOST=localhost` in `.env`, then start the dashboard.
+To run the dashboard on the host, use Streamlit.
 
-   ```powershell
-   python -m streamlit run app/dashboard.py
-   ```
+```powershell
+python -m streamlit run app/dashboard.py
+```
 
-A working dashboard shows the five-question navigation and shared filters in the left sidebar. The Question 4 page shows performance breakdowns by store, region, category, and product, with charts and tables for total units sold and the revenue proxy.
+The dashboard shows the question pages and the shared filters (date range, store, region, category, product) in the left sidebar.

@@ -15,13 +15,31 @@ services:
       timeout: 5s
       retries: 5
 
+  # One-shot job: loads the cleaned CSV into PostgreSQL, then exits.
+  # Skips the load if the fact table already has rows (kept in the volume).
+  loader:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    command: ["python", "scripts/load_data.py", "--if-empty"]
+    environment:
+      DB_HOST: db
+      DB_PORT: 5432
+      DB_NAME: ${DB_NAME}
+      DB_USER: ${DB_USER}
+      DB_PASSWORD: ${DB_PASSWORD}
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: "no"
+
   app:
     build:
       context: .
       dockerfile: Dockerfile
     environment:
-      DB_HOST: ${DB_HOST}
-      DB_PORT: ${DB_PORT}
+      DB_HOST: db
+      DB_PORT: 5432
       DB_NAME: ${DB_NAME}
       DB_USER: ${DB_USER}
       DB_PASSWORD: ${DB_PASSWORD}
@@ -30,6 +48,8 @@ services:
     depends_on:
       db:
         condition: service_healthy
+      loader:
+        condition: service_completed_successfully
 
 volumes:
   postgres_data:
