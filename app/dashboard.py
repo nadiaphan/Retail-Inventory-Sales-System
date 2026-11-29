@@ -168,9 +168,9 @@ def show_breakdown(title, dimension, where_clause, params):
 
 def show_performance_page(where_clause, params, start_date, end_date):
     """Render Question 4: performance breakdowns."""
-    st.title("Question 4: Performance Breakdowns")
+    st.title("Performance Breakdowns")
     st.write(
-        "Revenue proxy = Units Sold × Price × (1 − Discount / 100)."
+        "Revenue proxy = Units Sold * Price * (1 − Discount / 100)."
     )
 
     count_sql = f"""
@@ -182,10 +182,10 @@ def show_performance_page(where_clause, params, start_date, end_date):
 
     date_column, row_column = st.columns(2)
     date_column.metric(
-        "Selected Date Range",
+        "Date Range",
         f"{start_date:%Y-%m-%d} to {end_date:%Y-%m-%d}",
     )
-    row_column.metric("Rows Included", f"{row_count:,}")
+    row_column.metric("Rows", f"{row_count:,}")
 
     show_breakdown("By Store", "store_id", where_clause, params)
     show_breakdown("By Region", "region", where_clause, params)
@@ -193,23 +193,290 @@ def show_performance_page(where_clause, params, start_date, end_date):
     show_breakdown("By Product", "product_id", where_clause, params)
 
 
-def show_placeholder(title, step_text):
-    """Render a placeholder for a later dashboard question."""
-    st.title(title)
-    st.info(f"Coming in {step_text} — pattern follows Question 4.")
+def show_replenishment_page(where_clause, params, start_date, end_date):
+    """Render Question 3: replenishment check."""
+    st.title("Replenishment Check")
+
+    summary_sql = f"""
+        SELECT
+            COUNT(*) AS row_count,
+            SUM(units_sold)::bigint AS total_units_sold,
+            SUM(units_ordered)::bigint AS total_units_ordered,
+            (SUM(units_ordered) - SUM(units_sold))::bigint AS order_gap
+        FROM daily_inventory_sales
+        {where_clause};
+    """
+    summary = run_query(summary_sql, params).iloc[0]
+
+    trend_sql = f"""
+        SELECT
+            date,
+            SUM(units_sold)::bigint AS units_sold,
+            SUM(units_ordered)::bigint AS units_ordered
+        FROM daily_inventory_sales
+        {where_clause}
+        GROUP BY date
+        ORDER BY date;
+    """
+    trend = run_query(trend_sql, params)
+
+    risk_sql = f"""
+        WITH filtered_data AS (
+            SELECT
+                date,
+                store_id,
+                product_id,
+                inventory_level,
+                units_sold,
+                units_ordered
+            FROM daily_inventory_sales
+            {where_clause}
+        ),
+        totals AS (
+            SELECT
+                store_id,
+                product_id,
+                SUM(units_sold)::bigint AS total_units_sold,
+                SUM(units_ordered)::bigint AS total_units_ordered,
+                (SUM(units_ordered) - SUM(units_sold))::bigint AS order_gap,
+                MIN(date) AS first_date,
+                MAX(date) AS latest_date
+            FROM filtered_data
+            GROUP BY store_id, product_id
+        )
+        SELECT
+            totals.store_id,
+            totals.product_id,
+            totals.total_units_sold,
+            totals.total_units_ordered,
+            totals.order_gap,
+            first_day.inventory_level AS starting_inventory,
+            latest_day.inventory_level AS latest_inventory,
+            (latest_day.inventory_level - first_day.inventory_level)
+                AS inventory_change
+        FROM totals
+        JOIN filtered_data AS first_day
+            ON totals.store_id = first_day.store_id
+            AND totals.product_id = first_day.product_id
+            AND totals.first_date = first_day.date
+        JOIN filtered_data AS latest_day
+            ON totals.store_id = latest_day.store_id
+            AND totals.product_id = latest_day.product_id
+            AND totals.latest_date = latest_day.date
+        WHERE totals.total_units_ordered < totals.total_units_sold
+          AND latest_day.inventory_level < first_day.inventory_level
+        ORDER BY totals.order_gap, inventory_change,
+                 totals.store_id, totals.product_id;
+    """
+    risk = run_query(risk_sql, params)
+
+    date_column, row_column, risk_column = st.columns(3)
+    date_column.metric(
+        "Date Range",
+        f"{start_date:%Y-%m-%d} to {end_date:%Y-%m-%d}",
+    )
+    row_column.metric("Rows", f"{int(summary['row_count']):,}")
+    risk_column.metric("At-Risk Pairs", f"{len(risk):,}")
+
+    sold_column, ordered_column, gap_column = st.columns(3)
+    sold_column.metric("Total Units Sold", f"{int(summary['total_units_sold']):,}")
+    ordered_column.metric(
+        "Total Units Ordered",
+        f"{int(summary['total_units_ordered']):,}",
+    )
+    gap_column.metric("Order Gap", f"{int(summary['order_gap']):,}")
+
+    st.subheader("Units Sold and Ordered")
+    if trend.empty:
+        st.info("No data matches the selected filters.")
+    else:
+        trend["units_sold"] = pd.to_numeric(trend["units_sold"])
+        trend["units_ordered"] = pd.to_numeric(trend["units_ordered"])
+        st.line_chart(trend.set_index("date")[["units_sold", "units_ordered"]])
+
+    st.subheader("Orders Lag Sales While Inventory Falls")
+    st.write(
+        "This table lists store and product pairs that sold more units than "
+        "they ordered and ended the period with less inventory than they "
+        "started with."
+    )
+    if risk.empty:
+        st.info("No store-product combinations meet both risk conditions.")
+    else:
+        risk_table = risk.rename(
+            columns={
+                "store_id": "Store",
+                "product_id": "Product",
+                "total_units_sold": "Units Sold",
+                "total_units_ordered": "Units Ordered",
+                "order_gap": "Order Gap",
+                "starting_inventory": "Starting Inventory",
+                "latest_inventory": "Latest Inventory",
+                "inventory_change": "Inventory Change",
+            }
+        )
+        st.dataframe(risk_table, hide_index=True, width="stretch")
 
 
-st.sidebar.title("Dashboard Navigation")
+def show_average_breakdown(title, result, label_column):
+    """Show one driver average as a bar chart and a table."""
+    st.subheader(title)
+
+    if result.empty:
+        st.info("No data matches the selected filters.")
+        return
+
+    result["average_units_sold"] = pd.to_numeric(
+        result["average_units_sold"]
+    )
+    chart_data = result.set_index("driver_group")[["average_units_sold"]]
+    st.bar_chart(chart_data)
+
+    table = result.rename(
+        columns={
+            "driver_group": label_column,
+            "average_units_sold": "Average Units Sold",
+            "row_count": "Rows",
+        }
+    )
+    st.dataframe(table, hide_index=True, width="stretch")
+
+
+def show_driver_page(where_clause, params, start_date, end_date):
+    """Render Question 5: driver analysis."""
+    st.title("Driver Analysis")
+
+    count_sql = f"""
+        SELECT COUNT(*) AS row_count
+        FROM daily_inventory_sales
+        {where_clause};
+    """
+    row_count = int(run_query(count_sql, params).loc[0, "row_count"])
+
+    date_column, row_column = st.columns(2)
+    date_column.metric(
+        "Date Range",
+        f"{start_date:%Y-%m-%d} to {end_date:%Y-%m-%d}",
+    )
+    row_column.metric("Rows", f"{row_count:,}")
+
+    promotion_sql = f"""
+        SELECT
+            CASE
+                WHEN holiday_promotion = 1 THEN 'Holiday/Promotion'
+                ELSE 'No Holiday/Promotion'
+            END AS driver_group,
+            ROUND(AVG(units_sold), 2) AS average_units_sold,
+            COUNT(*) AS row_count
+        FROM daily_inventory_sales
+        {where_clause}
+        GROUP BY holiday_promotion
+        ORDER BY holiday_promotion;
+    """
+    promotion = run_query(promotion_sql, params)
+    show_average_breakdown(
+        "Promotion",
+        promotion,
+        "Holiday/Promotion",
+    )
+
+    discount_sql = f"""
+        SELECT
+            CASE
+                WHEN discount = 0 THEN '0%%'
+                WHEN discount BETWEEN 1 AND 10 THEN '1-10%%'
+                WHEN discount BETWEEN 11 AND 19 THEN '11-19%%'
+                ELSE '20%%+'
+            END AS driver_group,
+            ROUND(AVG(units_sold), 2) AS average_units_sold,
+            COUNT(*) AS row_count
+        FROM daily_inventory_sales
+        {where_clause}
+        GROUP BY
+            CASE
+                WHEN discount = 0 THEN '0%%'
+                WHEN discount BETWEEN 1 AND 10 THEN '1-10%%'
+                WHEN discount BETWEEN 11 AND 19 THEN '11-19%%'
+                ELSE '20%%+'
+            END
+        ORDER BY MIN(discount);
+    """
+    discount = run_query(discount_sql, params)
+    show_average_breakdown("By Discount Band", discount, "Discount Band")
+
+    weather_sql = f"""
+        SELECT
+            weather_condition AS driver_group,
+            ROUND(AVG(units_sold), 2) AS average_units_sold,
+            COUNT(*) AS row_count
+        FROM daily_inventory_sales
+        {where_clause}
+        GROUP BY weather_condition
+        ORDER BY weather_condition;
+    """
+    weather = run_query(weather_sql, params)
+    show_average_breakdown("Weather", weather, "Weather")
+
+    seasonality_sql = f"""
+        SELECT
+            seasonality AS driver_group,
+            ROUND(AVG(units_sold), 2) AS average_units_sold,
+            COUNT(*) AS row_count
+        FROM daily_inventory_sales
+        {where_clause}
+        GROUP BY seasonality
+        ORDER BY seasonality;
+    """
+    seasonality = run_query(seasonality_sql, params)
+    show_average_breakdown("Season", seasonality, "Season")
+
+    price_gap_sql = f"""
+        SELECT
+            ROUND(price - competitor_pricing, 0) AS price_gap,
+            ROUND(AVG(units_sold), 2) AS average_units_sold,
+            COUNT(*) AS row_count
+        FROM daily_inventory_sales
+        {where_clause}
+        GROUP BY ROUND(price - competitor_pricing, 0)
+        ORDER BY price_gap;
+    """
+    price_gap = run_query(price_gap_sql, params)
+
+    st.subheader("Price Difference")
+    st.write(
+        "Price difference is our price minus the competitor price."
+    )
+    if price_gap.empty:
+        st.info("No data matches the selected filters.")
+    else:
+        price_gap["price_gap"] = pd.to_numeric(price_gap["price_gap"])
+        price_gap["average_units_sold"] = pd.to_numeric(
+            price_gap["average_units_sold"]
+        )
+        st.scatter_chart(
+            price_gap,
+            x="price_gap",
+            y="average_units_sold",
+        )
+        price_gap_table = price_gap.rename(
+            columns={
+                "price_gap": "Price Gap ($)",
+                "average_units_sold": "Average Units Sold",
+                "row_count": "Rows",
+            }
+        )
+        st.dataframe(price_gap_table, hide_index=True, width="stretch")
+
+
+st.sidebar.title("Dashboard")
 page = st.sidebar.radio(
-    "Question",
+    "Section",
     [
-        "1. Inventory Health",
-        "2. Sales vs. Forecast",
         "3. Replenishment Check",
         "4. Performance Breakdowns",
         "5. Driver Analysis",
     ],
-    index=3,
+    index=1,
 )
 
 try:
@@ -248,12 +515,13 @@ where_clause, query_params = build_where_clause(
     selected_products,
 )
 
-if page == "1. Inventory Health":
-    show_placeholder("Question 1: Inventory Health", "Step 5/6")
-elif page == "2. Sales vs. Forecast":
-    show_placeholder("Question 2: Sales vs. Forecast", "Step 5/6")
-elif page == "3. Replenishment Check":
-    show_placeholder("Question 3: Replenishment Check", "Step 7")
+if page == "3. Replenishment Check":
+    show_replenishment_page(
+        where_clause,
+        query_params,
+        start_date,
+        end_date,
+    )
 elif page == "4. Performance Breakdowns":
     show_performance_page(
         where_clause,
@@ -262,4 +530,9 @@ elif page == "4. Performance Breakdowns":
         end_date,
     )
 else:
-    show_placeholder("Question 5: Driver Analysis", "Step 7")
+    show_driver_page(
+        where_clause,
+        query_params,
+        start_date,
+        end_date,
+    )
