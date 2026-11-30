@@ -507,17 +507,79 @@ def show_driver_page(where_clause, params, start_date, end_date):
         )
         st.dataframe(price_gap_table, hide_index=True, width="stretch")
 
+def show_inventory_health_page(where_clause, params):
+    """Render Question 1: inventory health and low-stock items."""
+    st.title("Inventory Health")
+    st.caption(
+        "Uses the latest matching inventory record for each store and product "
+        "within the selected filters."
+    )
 
+    threshold = st.number_input(
+        "Low-stock threshold (units)",
+        min_value=0,
+        value=50,
+        step=1,
+    )
+
+    sql = f"""
+        SELECT DISTINCT ON (store_id, product_id)
+            date, store_id, product_id, category, region, inventory_level
+        FROM daily_inventory_sales
+        {where_clause}
+        ORDER BY store_id, product_id, date DESC;
+    """
+    inventory = run_query(sql, params)
+    if inventory.empty:
+        st.info("No inventory records match the selected filters.")
+        return
+
+    inventory["inventory_level"] = pd.to_numeric(inventory["inventory_level"])
+    known_stock = inventory.dropna(subset=["inventory_level"])
+    if known_stock.empty:
+        st.info("The latest matching records have no inventory levels.")
+        return
+
+    low_stock = known_stock.loc[
+        known_stock["inventory_level"] <= threshold
+    ].sort_values(["inventory_level", "store_id", "product_id"])
+
+    units, tracked, flagged = st.columns(3)
+    units.metric("Total Units in Stock", f"{known_stock['inventory_level'].sum():,.0f}")
+    tracked.metric("Store–Product Pairs With Stock Data", f"{len(known_stock):,}")
+    flagged.metric("Low-Stock Pairs", f"{len(low_stock):,}")
+
+    st.subheader("Low-Stock List")
+    st.caption(f"Showing products with {threshold:,} units or fewer at a store.")
+    if low_stock.empty:
+        st.info("No store–product pairs meet the low-stock threshold.")
+        return
+
+    st.dataframe(
+        low_stock.rename(
+            columns={
+                "date": "Inventory Date",
+                "store_id": "Store",
+                "product_id": "Product",
+                "category": "Category",
+                "region": "Region",
+                "inventory_level": "Units in Stock",
+            }
+        ),
+        hide_index=True,
+        width="stretch",
+    )
 st.sidebar.title("Dashboard")
 page = st.sidebar.radio(
     "Section",
     [
+        "1. Inventory Health",
         "2. Sales vs. Forecast",
         "3. Replenishment Check",
         "4. Performance Breakdowns",
         "5. Driver Analysis",
     ],
-    index=1,
+    index=2,
 )
 
 try:
@@ -556,7 +618,9 @@ where_clause, query_params = build_where_clause(
     selected_products,
 )
 
-if page == "2. Sales vs. Forecast":
+if page == "1. Inventory Health":
+    show_inventory_health_page(where_clause, query_params)
+elif page == "2. Sales vs. Forecast":
     show_sales_forecast_page(where_clause, query_params)
 elif page == "3. Replenishment Check":
     show_replenishment_page(
