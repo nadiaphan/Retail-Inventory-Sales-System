@@ -24,7 +24,7 @@ Basically each row = one product, at one store, on one day. So I'm going to use 
 | Weather Condition | TEXT | weather that day | Sunny / Rainy / Snowy / Cloudy |
 | Holiday/Promotion | INTEGER (0/1) | 1 = holiday or promo that day, 0 = not | for seeing if promos help sales |
 | Competitor Pricing | NUMERIC ($) | what competitors charge for a similar product | compare with our Price |
-| Seasonality | TEXT | season of that date | Spring / Summer / Autumn / Winter, comes from Date |
+| Seasonality | TEXT | season label for the row | Spring / Summer / Autumn / Winter. NOT derived from Date in this dataset (every date has all 4 seasons across its rows) |
 
 ## Schema
 
@@ -34,7 +34,4 @@ Basically each row = one product, at one store, on one day. So I'm going to use 
 
 The source dataset gives the same store multiple regions and the same product multiple categories, so Region and Category cannot be stable store or product attributes and are kept in the fact table.
 
-Side note: Seasonality can be figured out from Date, so technically it's redundant. I think we keep it in the fact table anyway so queries are easier, or we could make a view for it instead. Need to ask the group which way we want to go.
-
-**TODO:**
-- decide on seasonality (keep or view)
+Seasonality: we first thought it could be figured out from Date, but the data doesn't work that way. Every one of the 731 dates has all four seasonality values across its rows, so it can't be calculated from Date and isn't redundant. It stays as a column in the fact table, the same as Region and Category.
