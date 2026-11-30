@@ -206,6 +206,78 @@ def show_sales_forecast_page(where_clause, params):
     st.line_chart(chart_data)
     st.caption("A negative gap means actual sales were below forecast.")
 
+    st.write(
+        "Forecast error is measured per row (one store, product, and day). "
+        "Average absolute error = average of |Units Sold − Demand Forecast|. "
+        "Average bias = average of (Units Sold − Demand Forecast); a negative "
+        "bias means the forecast was usually too high."
+    )
+    show_forecast_error("Forecast Error By Category", "category", where_clause, params)
+    show_forecast_error("Forecast Error By Product", "product_id", where_clause, params)
+
+
+def get_forecast_error(dimension, where_clause, params):
+    """Return forecast error for one approved dimension."""
+    approved_dimensions = {
+        "category": "category",
+        "product_id": "product_id",
+    }
+
+    if dimension not in approved_dimensions:
+        raise ValueError("Unsupported forecast error breakdown.")
+
+    column_name = approved_dimensions[dimension]
+    sql = f"""
+        SELECT
+            {column_name} AS breakdown,
+            ROUND(AVG(ABS(units_sold - demand_forecast)), 2)
+                AS average_absolute_error,
+            ROUND(AVG(units_sold - demand_forecast), 2) AS average_bias,
+            COUNT(*) AS row_count
+        FROM daily_inventory_sales
+        {where_clause}
+        GROUP BY {column_name}
+        ORDER BY average_absolute_error DESC, {column_name};
+    """
+
+    result = run_query(sql, params)
+
+    if not result.empty:
+        for column in ["average_absolute_error", "average_bias", "row_count"]:
+            result[column] = pd.to_numeric(result[column])
+
+    return result
+
+
+def show_forecast_error(title, dimension, where_clause, params):
+    """Show forecast error as a bar chart and a table."""
+    st.subheader(title)
+    result = get_forecast_error(dimension, where_clause, params)
+
+    if result.empty:
+        st.info("No data matches the selected filters.")
+        return
+
+    label = "Category" if dimension == "category" else "Product"
+    st.bar_chart(
+        result,
+        x="breakdown",
+        y="average_absolute_error",
+        x_label=label,
+        y_label="Average Absolute Error (units per day)",
+        sort="-average_absolute_error",
+    )
+
+    table = result.rename(
+        columns={
+            "breakdown": label,
+            "average_absolute_error": "Average Absolute Error",
+            "average_bias": "Average Bias",
+            "row_count": "Rows",
+        }
+    )
+    st.dataframe(table, hide_index=True, width="stretch")
+
 def show_performance_page(where_clause, params, start_date, end_date):
     """Render Question 4: performance breakdowns."""
     st.title("Performance Breakdowns")
