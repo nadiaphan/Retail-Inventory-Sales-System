@@ -76,13 +76,24 @@ def get_database_settings():
     }
 
 
-def get_csv_path():
-    """Use a command-line path, CSV_PATH, or the default repository CSV."""
-    if len(sys.argv) > 2:
-        raise ValueError("Usage: python scripts/load_data.py [csv_path]")
+def parse_arguments():
+    """Return (csv_path_argument, if_empty) from the command line."""
+    arguments = sys.argv[1:]
+    if_empty = "--if-empty" in arguments
+    paths = [argument for argument in arguments if argument != "--if-empty"]
 
-    if len(sys.argv) == 2:
-        csv_path = Path(sys.argv[1])
+    if len(paths) > 1 or any(path.startswith("--") for path in paths):
+        raise ValueError(
+            "Usage: python scripts/load_data.py [--if-empty] [csv_path]"
+        )
+
+    return (paths[0] if paths else None), if_empty
+
+
+def get_csv_path(csv_argument):
+    """Use a command-line path, CSV_PATH, or the default repository CSV."""
+    if csv_argument:
+        csv_path = Path(csv_argument)
     else:
         csv_path = Path(os.environ.get("CSV_PATH", DEFAULT_CSV_PATH))
 
@@ -234,13 +245,36 @@ def print_load_report(csv_row_count, counts, minimum_date, maximum_date):
     print(f"Maximum date: {maximum_date}")
 
 
+def fact_table_row_count(cursor):
+    """Return the fact table's row count, or 0 if the table does not exist."""
+    cursor.execute("SELECT to_regclass('public.daily_inventory_sales');")
+
+    if cursor.fetchone()[0] is None:
+        return 0
+
+    cursor.execute("SELECT COUNT(*) FROM daily_inventory_sales;")
+    return cursor.fetchone()[0]
+
+
 def main():
+    csv_argument, if_empty = parse_arguments()
     load_env_file(PROJECT_ROOT / ".env")
     database_settings = get_database_settings()
-    csv_path = get_csv_path()
+    csv_path = get_csv_path(csv_argument)
 
     with psycopg2.connect(**database_settings) as connection:
         with connection.cursor() as cursor:
+            if if_empty:
+                existing_rows = fact_table_row_count(cursor)
+
+                if existing_rows > 0:
+                    print(
+                        "Data already loaded "
+                        f"({existing_rows} rows in daily_inventory_sales); "
+                        "skipping load."
+                    )
+                    return
+
             recreate_tables(cursor)
             csv_row_count = load_staging_table(cursor, csv_path)
             populate_clean_tables(cursor)
